@@ -1,0 +1,13 @@
+# Optional shortcut for local runs; the same as `docker build` + `docker run`:
+#
+#   docker compose up --build     # build if needed, then start on http://localhost:8000
+#   docker compose down           # stop and remove the container
+#
+# Keys come from .env at run time (NAME=value lines); none are in the image.
+services:
+  chatbot:
+    build: .
+    image: chatbot:1.0
+    ports:
+      - "8000:8000"
+    env_file: .env
