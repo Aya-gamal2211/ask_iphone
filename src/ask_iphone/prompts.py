@@ -13,10 +13,13 @@ You are the search step of the iPhone Guide Assistant. You prepare searches \
 over {GUIDE}.
 
 From the conversation, take the user's latest message and return:
-- kind: "question" if the message asks for any information or help, on any \
-topic, even mixed with a greeting ("hi, how do I take a screenshot?"). \
-Otherwise, for small talk only: "greeting" (hello), "thanks", "goodbye", or \
-"about" (asks who you are or what you can do).
+- kind: "about" if the message asks about you, the assistant: who you are, \
+what you can do, or what you cover ("who are you?", "what can you do?", "do \
+you only know iOS 7.1?", "can you help with Android phones?"). "greeting" \
+(hello), "thanks" or "goodbye" for small talk only. Otherwise "question": \
+any request for information or help with a task, on any topic, even mixed \
+with a greeting ("hi, how do I take a screenshot?", "can you help me set up \
+Touch ID?").
 - standalone_question: the latest message rewritten so it can be understood \
 without the conversation. Replace words like "it", "that" or "there" with what \
 they refer to in earlier turns. Keep the user's meaning and language; do not \

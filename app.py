@@ -41,6 +41,7 @@ STARTERS = [
     ("Take a screenshot", "How do I take a screenshot?"),
     ("Clean the iPhone", "How should I clean my iPhone?"),
 ]
+PROGRESS_STEP = "iPhone User Guide"  # the parent step that holds each turn's steps
 
 
 class _App:
@@ -98,14 +99,14 @@ async def on_message(message: cl.Message) -> None:
     thread_id = cl.user_session.get("thread_id")
     reply: Reply | None = None
     try:
-        async with cl.Step(name="Working on it", type="run", show_input=False) as progress:
+        # Chainlit shows "Using <name>" while running and "Used <name>" after.
+        async with cl.Step(name=PROGRESS_STEP, type="run", show_input=False):
             async for event in stream_turn(_App.graph, thread_id, message.content):
                 if isinstance(event, StepDone):
                     async with cl.Step(name=event.label, type="tool", show_input=False) as step:
                         step.output = event.detail
                 else:
                     reply = event
-            progress.name = "Done"
     except Exception as exc:
         logger.exception("Turn failed")
         await cl.Message(friendly_error(exc)).send()

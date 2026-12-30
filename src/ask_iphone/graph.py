@@ -69,7 +69,8 @@ class Rewrite(BaseModel):
     """What the rewrite step returns."""
 
     kind: Kind = Field(
-        description="question for any request for information; otherwise the small-talk type.",
+        description="about for questions about the assistant itself; greeting, thanks or "
+        "goodbye for small talk; question for any other request.",
     )
     standalone_question: str = Field(
         description="The latest message, understandable without the conversation."
