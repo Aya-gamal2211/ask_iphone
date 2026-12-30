@@ -1,4 +1,4 @@
-"""Measure retrieval on the live index: scores, timings and key access.
+"""Measure retrieval on the live collection: scores, timings and key access.
 
 Run after ingestion, with the keys in ``.env``:
 
@@ -8,9 +8,9 @@ It asks questions the guide answers and questions it does not, and prints
 the top chunks with their rerank and vector scores. The gap between the two
 groups is what the graph's decline threshold (step 6) is chosen from.
 
-Run it once more with a read-only Pinecone key in ``PINECONE_API_KEY`` to
-check that such a key can both search and rerank: if reranking is refused,
-the "reranked" column shows "no" and a warning names the error.
+Run it once more with a read-only Qdrant key in ``QDRANT_API_KEY`` to check
+that the key reviewers get can search. To compare rerankers, run it again
+with another model, e.g. ``RERANK_MODEL=ms-marco-MiniLM-L-12-v2``.
 
 Exit codes: 0 done, 2 missing or invalid settings.
 """

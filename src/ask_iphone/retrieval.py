@@ -3,12 +3,13 @@
 Two stages, because each model is good at a different half of the job:
 
 1. **Vector search (fast, broad).** The question and every chunk were turned
-   into vectors separately, so Pinecone can compare the question with all
+   into vectors separately, so Qdrant can compare the question with all
    chunks in milliseconds. It finds chunks about the right topic, but it
    never reads the question and a chunk together, so the order is rough.
-2. **Reranking (slow, precise).** ``bge-reranker-v2-m3``, hosted by Pinecone,
-   reads the question and one candidate together and scores how well that
-   chunk answers it (0 to 1). It runs on the few candidates only, and its
+2. **Reranking (slow, precise).** A FlashRank cross-encoder (``RERANK_MODEL``),
+   run locally on the CPU, reads the question
+   and one candidate together and scores how well that chunk answers it
+   (0 to 1). It runs on the few candidates only, and its
    scores also separate "answered by the guide" from "not in the guide" far
    better than vector scores, which the graph uses to decide when to decline.
 
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 CHUNK_ID = "chunk_id"  # metadata keys the retriever adds to every document
 VECTOR_SCORE = "vector_score"
 RERANK_SCORE = "rerank_score"
-_RERANKER_SCORE = "relevance_score"  # the key PineconeRerank writes its score to
+_RERANKER_SCORE = "relevance_score"  # the key FlashrankRerank writes its score to
 
 
 # --- Interfaces of the LangChain objects used here ---------------------------
@@ -51,17 +52,17 @@ class EmbeddingsLike(Protocol):
 
 
 class StoreLike(Protocol):
-    """The part of ``PineconeVectorStore`` used here."""
+    """The part of ``GuideVectorStore`` used here."""
 
-    def similarity_search_by_vector_with_score(
-        self, embedding: list[float], *, k: int = 4, **kwargs: Any
-    ) -> list[tuple[Document, float]]:
-        """Return the ``k`` records nearest to the vector, with raw scores."""
+    def similarity_search_with_score_by_vectors(
+        self, embeddings: Sequence[list[float]], k: int
+    ) -> list[list[tuple[Document, float]]]:
+        """Return the ``k`` nearest chunks of each vector, in one request."""
         ...
 
 
 class RerankerLike(Protocol):
-    """The part of ``PineconeRerank`` used here."""
+    """The part of ``FlashrankRerank`` used here."""
 
     def compress_documents(self, documents: Sequence[Document], query: str) -> Sequence[Document]:
         """Return the best documents, best first, with ``relevance_score`` in metadata."""
@@ -94,28 +95,34 @@ class RetrievalResult:
 
 
 def make_reranker(settings: Settings) -> RerankerLike | None:
-    """Create the Pinecone-hosted reranker, or None if reranking is turned off.
+    """Create the local FlashRank reranker, or None if reranking is turned off.
 
-    ``PineconeRerank`` checks with Pinecone that the model exists when it is
-    created, so this makes one network call: create the reranker once per
-    process, not once per question.
+    Loading the model takes about a second, so create the reranker once per
+    process, not once per question. The model files are read from
+    ``rerank_model_dir``; if they are missing, FlashRank downloads them there
+    first (the Docker build does this, so the container never downloads).
+    Question + passage are cut at ``rerank_max_tokens``; fewer tokens are
+    faster, but the reranker then never reads the end of long chunks.
 
     Args:
-        settings: Supplies ``rerank_enabled``, the model, ``rerank_top_n``
-            and the Pinecone key.
+        settings: Supplies ``rerank_enabled``, the model, its folder, the
+            token limit and ``rerank_top_n``.
 
     Returns:
         The reranker, or None when ``RERANK_ENABLED`` is false.
     """
     if not settings.rerank_enabled:
         return None
-    from langchain_pinecone import PineconeRerank
+    from flashrank import Ranker
+    from langchain_community.document_compressors import FlashrankRerank
 
-    return PineconeRerank(
-        model=settings.rerank_model,
-        top_n=settings.rerank_top_n,
-        pinecone_api_key=settings.pinecone_api_key,
+    ranker = Ranker(
+        model_name=settings.rerank_model,
+        cache_dir=settings.rerank_model_dir,
+        max_length=settings.rerank_max_tokens,
+        log_level="WARNING",
     )
+    return FlashrankRerank(client=ranker, model=settings.rerank_model, top_n=settings.rerank_top_n)
 
 
 class Retriever:
@@ -136,7 +143,7 @@ class Retriever:
             store: The guide's vector store.
             embeddings: The same embedding model the chunks were indexed with.
             reranker: The reranker, or None to rank by vector score only.
-            top_k: Chunks fetched from Pinecone per query.
+            top_k: Chunks fetched from Qdrant per query.
             top_n: Chunks kept for answering.
         """
         self._store = store
@@ -184,7 +191,8 @@ class Retriever:
 
         1. Embed every query in one request (one round trip instead of one
            per query).
-        2. Ask Pinecone for the ``top_k`` nearest chunks of each vector.
+        2. Ask Qdrant for the ``top_k`` nearest chunks of every vector, in
+           one batch request.
         3. Merge by chunk ID: a chunk found by several queries appears once,
            with its best score.
 
@@ -201,11 +209,10 @@ class Retriever:
         if not unique:
             return []
         best: dict[str, Document] = {}
-        for vector in self._embeddings.embed_documents(unique):
-            for doc, score in self._store.similarity_search_by_vector_with_score(
-                vector, k=self._top_k
-            ):
-                chunk_id = doc.id or doc.metadata.get(CHUNK_ID, "")
+        vectors = self._embeddings.embed_documents(unique)
+        for results in self._store.similarity_search_with_score_by_vectors(vectors, self._top_k):
+            for doc, score in results:
+                chunk_id = doc.metadata.get(CHUNK_ID) or doc.id or ""
                 known = best.get(chunk_id)
                 if known is None or score > known.metadata[VECTOR_SCORE]:
                     best[chunk_id] = _with_metadata(doc, chunk_id, {VECTOR_SCORE: score})
@@ -216,12 +223,11 @@ class Retriever:
 
         The reranker receives a light copy of each candidate (its text and
         chunk ID only) and its results are matched back to the full
-        documents by chunk ID. ``PineconeRerank`` would otherwise send every
-        metadata field to the API and return copies without the document ID,
-        which the citation check needs.
+        documents by chunk ID. ``FlashrankRerank`` returns new documents
+        without the document ID, which the citation check needs.
 
-        If there is no reranker, or the call fails (quota used up, timeout,
-        a key without access), the best candidates by vector score are
+        If there is no reranker, or it fails (for example the model files are
+        damaged), the best candidates by vector score are
         returned instead and a warning is logged: a slightly weaker answer
         is better than no answer.
 
@@ -243,13 +249,15 @@ class Retriever:
         ]
         try:
             results = self._reranker.compress_documents(light, question)
-        except Exception:  # any API failure: degrade to vector order, never break the turn
+        except Exception:  # any reranker failure: degrade to vector order, never break the turn
             logger.warning("Reranking failed; using vector-score order", exc_info=True)
             return self._by_vector_score(candidates), False
         by_id = {d.metadata[CHUNK_ID]: d for d in candidates}
         top = [
             _with_metadata(
-                by_id[r.metadata[CHUNK_ID]], None, {RERANK_SCORE: r.metadata[_RERANKER_SCORE]}
+                by_id[r.metadata[CHUNK_ID]],
+                None,
+                {RERANK_SCORE: float(r.metadata[_RERANKER_SCORE])},  # numpy float -> float
             )
             for r in results[: self._top_n]
         ]

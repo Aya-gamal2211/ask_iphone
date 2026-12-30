@@ -7,7 +7,6 @@ test touches the network.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 
 import pytest
 from langchain_core.documents import Document
@@ -27,24 +26,36 @@ class FakeEmbeddings:
 
 
 class FakeStore:
-    """Returns a fixed result list per query vector."""
+    """Returns a fixed result list per query vector, shaped like QdrantVectorStore's:
+    no ``Document.id``; the chunk ID is in the metadata, next to Qdrant's ``_id``."""
 
     def __init__(self, results: dict[float, list[tuple[str, float]]]) -> None:
         self.results = results
         self.ks: list[int] = []
+        self.requests = 0
 
-    def similarity_search_by_vector_with_score(
-        self, embedding: list[float], *, k: int = 4, **kwargs: Any
-    ) -> list[tuple[Document, float]]:
+    def similarity_search_with_score_by_vectors(
+        self, embeddings: Sequence[list[float]], k: int
+    ) -> list[list[tuple[Document, float]]]:
         self.ks.append(k)
+        self.requests += 1
         return [
-            (Document(id=cid, page_content=f"text of {cid}", metadata={"section_path": cid}), s)
-            for cid, s in self.results.get(embedding[0], [])
+            [
+                (
+                    Document(
+                        page_content=f"text of {cid}",
+                        metadata={"chunk_id": cid, "section_path": cid, "_id": cid},
+                    ),
+                    s,
+                )
+                for cid, s in self.results.get(embedding[0], [])
+            ]
+            for embedding in embeddings
         ]
 
 
 class FakeReranker:
-    """Ranks documents by a fixed score table, like PineconeRerank's output."""
+    """Ranks documents by a fixed score table, like FlashrankRerank's output."""
 
     def __init__(self, scores: dict[str, float], *, fail: bool = False) -> None:
         self.scores = scores
@@ -55,7 +66,7 @@ class FakeReranker:
         if self.fail:
             raise RuntimeError("quota exceeded")
         self.received = list(documents)
-        # PineconeRerank returns copies without the document ID
+        # FlashrankRerank returns copies without the document ID
         ranked = sorted(documents, key=lambda d: self.scores[d.metadata["chunk_id"]], reverse=True)
         return [
             Document(
@@ -74,12 +85,12 @@ def _ids(docs: list[Document]) -> list[str]:
     return [d.metadata["chunk_id"] for d in docs]
 
 
-def test_all_queries_are_embedded_in_one_request() -> None:
+def test_all_queries_are_embedded_and_searched_in_one_request_each() -> None:
     embeddings = FakeEmbeddings()
     store = FakeStore({})
     Retriever(store, embeddings, None, top_k=8, top_n=2).search(["a", "b", "a", "  "])
     assert embeddings.calls == [["a", "b"]]  # one call; blank and repeated queries skipped
-    assert store.ks == [8, 8]
+    assert (store.requests, store.ks) == (1, [8])  # one batch search for both vectors
 
 
 def test_merged_candidates_keep_each_chunk_once_with_its_best_score() -> None:

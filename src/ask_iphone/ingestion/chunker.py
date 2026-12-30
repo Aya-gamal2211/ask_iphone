@@ -29,7 +29,7 @@ the citation.
 from __future__ import annotations
 
 import bisect
-import hashlib
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -44,7 +44,8 @@ TokenCounter = Callable[[str], int]
 EMBEDDING_ENCODING = "cl100k_base"  # tokenizer used by OpenAI text-embedding-3 models
 BREADCRUMB_SEPARATOR = " > "
 PARAGRAPH_SEPARATOR = "\n\n"
-CHUNK_ID_LENGTH = 16  # hex characters of the SHA-256 digest
+# Fixed namespace for chunk IDs: uuid5 of the same key always gives the same UUID.
+CHUNK_ID_NAMESPACE = uuid.UUID("5f0c2a8e-7d3b-4c61-9a4e-1b2d3c4e5f60")
 # Tried in order: paragraph, line, sentence, word, character.
 SPLIT_SEPARATORS = ["\n\n", "\n", ". ", " ", ""]
 
@@ -86,9 +87,11 @@ class Chunk:
     def metadata(self) -> dict[str, str | int]:
         """Fields stored next to the vector.
 
-        Pinecone does not accept nulls, so missing headings are empty strings.
+        Missing headings are empty strings rather than nulls, so every record
+        has the same fields and filters never meet a null.
         """
         return {
+            "chunk_id": self.chunk_id,
             "source": self.source,
             "text": self.text,
             "body": self.body,
@@ -111,14 +114,15 @@ class Chunk:
         ``page_content`` is ``text`` (breadcrumb + passage), the string that is
         embedded; the ID is the chunk's stable ID; the metadata is the citation
         data plus ``extra_metadata`` (for example the embedding model's name).
-        The vector store copies ``page_content`` into the ``text`` metadata
-        field itself, so it is not repeated here.
+        The vector store keeps ``page_content`` in its own field, so ``text`` is
+        not repeated in the metadata. ``chunk_id`` is kept there, because Qdrant
+        returns search results without ``Document.id``.
 
         Args:
             **extra_metadata: Fields added to the metadata.
 
         Returns:
-            A document ready for ``PineconeVectorStore.add_documents``.
+            A document ready for ``QdrantVectorStore.add_documents``.
         """
         metadata = {k: v for k, v in self.metadata().items() if k != "text"}
         return Document(
@@ -500,14 +504,15 @@ def _make_chunk(
 def _chunk_id(source: str, section: _Section, index: int) -> str:
     """Return a stable chunk ID: the same PDF and settings always give the same IDs.
 
-    The ID is the first 16 hex characters of a SHA-256 hash of the file name,
-    the section's position, its breadcrumb and the piece's index. The position
-    keeps IDs unique when the same heading (e.g. "Settings") appears in
-    several chapters. Stable IDs make re-ingesting repeatable and let tests
-    and evaluation results refer to a chunk by ID.
+    The ID is a name-based UUID (``uuid5``) of the file name, the section's
+    position, its breadcrumb and the piece's index; Qdrant accepts only UUIDs or
+    unsigned integers as point IDs. The position keeps IDs unique when the same
+    heading (e.g. "Settings") appears in several chapters. Stable IDs make
+    re-ingesting repeatable and let tests and evaluation results refer to a
+    chunk by ID.
     """
     key = f"{source}|{section.ordinal}|{section.path}|{index}"
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:CHUNK_ID_LENGTH]
+    return str(uuid.uuid5(CHUNK_ID_NAMESPACE, key))
 
 
 def _join(texts: Iterable[str]) -> str:

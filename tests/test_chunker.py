@@ -6,6 +6,7 @@ ingestion uses the embedding model's tokenizer.
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import pytest
@@ -208,11 +209,12 @@ def test_piece_not_found_in_its_section_is_an_error() -> None:
         _locate("one two", ["three"])
 
 
-def test_ids_are_unique_and_stable() -> None:
+def test_ids_are_unique_and_stable_uuids() -> None:
     blocks = [chapter("C"), section("Settings"), para("One."), section("Settings"), para("Two.")]
     first, second = chunk(blocks), chunk(blocks)
     assert [c.chunk_id for c in first] == [c.chunk_id for c in second]
     assert len({c.chunk_id for c in first}) == len(first)  # same heading twice, different ids
+    assert all(str(uuid.UUID(c.chunk_id)) == c.chunk_id for c in first)  # Qdrant point IDs
 
 
 def test_metadata_has_no_null_values() -> None:
@@ -228,7 +230,8 @@ def test_to_document_carries_id_text_and_citation_metadata() -> None:
     assert document.page_content == c.text
     assert document.metadata["page_start"] == 3
     assert document.metadata["embedding_model"] == "m"
-    assert "text" not in document.metadata  # the vector store adds it from page_content
+    assert document.metadata["chunk_id"] == c.chunk_id  # search results come back without .id
+    assert "text" not in document.metadata  # the vector store keeps page_content separately
 
 
 def test_overlap_must_be_less_than_half_the_limit() -> None:
