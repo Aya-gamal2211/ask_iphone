@@ -36,6 +36,8 @@ RUN python -c "from flashrank import Ranker; Ranker(model_name='${RERANK_MODEL}'
 COPY --chown=app:app .chainlit/config.toml .chainlit/config.toml
 COPY --chown=app:app chainlit.md app.py ./
 COPY --chown=app:app src/ src/
+# Henkel branding: logo_light/logo_dark (header) and favicon (tab + assistant avatar).
+COPY --chown=app:app public/ public/
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
