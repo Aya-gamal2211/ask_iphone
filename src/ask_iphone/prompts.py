@@ -12,6 +12,10 @@ REWRITE_SYSTEM = f"""\
 You prepare searches over {GUIDE}.
 
 From the conversation, take the user's latest message and return:
+- kind: "question" if the message asks for any information or help, on any \
+topic, even mixed with a greeting ("hi, how do I take a screenshot?"). \
+Otherwise, for small talk only: "greeting" (hello), "thanks", "goodbye", or \
+"about" (asks who you are or what you can do).
 - standalone_question: the latest message rewritten so it can be understood \
 without the conversation. Replace words like "it", "that" or "there" with what \
 they refer to in earlier turns. Keep the user's meaning and language; do not \
@@ -34,10 +38,12 @@ Rules:
 1. Use only facts stated in the sources. Do not add outside knowledge, even \
 if you know the answer.
 2. If the sources do not answer the question, set answerable to false and \
-leave answer empty. This includes questions about other phones or iOS \
-versions, prices, or anything the sources do not cover.
-3. If the sources answer only part of the question, answer that part and say \
-that the guide does not cover the rest.
+leave answer empty. This includes sources that only cover related topics but \
+not the thing asked about, and questions about other phones or iOS versions, \
+prices, or anything else the sources do not cover. Never answer by \
+describing what the guide does not say.
+3. If the question has several parts and the sources answer only some of \
+them, answer those parts and say that the guide does not cover the rest.
 4. Cite each statement with its source label in square brackets, for example \
 [S2], and list every label you used in cited_sources.
 5. Be concise: a few sentences, or short numbered steps for procedures. Use \
@@ -54,6 +60,19 @@ Sources:
 SOURCE_BLOCK = """\
 [{label}] {section_path} ({pages})
 {text}"""
+
+# Fixed replies to small talk, by Rewrite.kind; no retrieval or answer call.
+_ABOUT = (
+    f"I'm an assistant for {GUIDE}. Ask me how to do something on your iPhone, "
+    "for example setting up Touch ID, using Siri or taking a screenshot, and I'll "
+    "answer from the guide with the section and page for each step."
+)
+SMALLTALK = {
+    "greeting": f"Hello! {_ABOUT}",
+    "about": _ABOUT,
+    "thanks": "You're welcome! Ask me anything else about the iPhone User Guide.",
+    "goodbye": "Goodbye! Come back any time you have a question about your iPhone.",
+}
 
 DECLINE = (
     f"I couldn't find that in {GUIDE}, so I can't answer it. "

@@ -62,9 +62,15 @@ _CITE_GROUP = re.compile(r"\[\s*(S\d+(?:\s*,\s*S\d+)*)\s*\]")
 # --- Structured outputs ---------------------------------------------------------
 
 
+Kind = Literal["question", "greeting", "thanks", "goodbye", "about"]
+
+
 class Rewrite(BaseModel):
     """What the rewrite step returns."""
 
+    kind: Kind = Field(
+        description="question for any request for information; otherwise the small-talk type.",
+    )
     standalone_question: str = Field(
         description="The latest message, understandable without the conversation."
     )
@@ -76,7 +82,9 @@ class Rewrite(BaseModel):
 class Answer(BaseModel):
     """What the answer step returns."""
 
-    answerable: bool = Field(description="True only if the sources answer the question.")
+    answerable: bool = Field(
+        description="True only if the sources answer the question asked, not just a related topic."
+    )
     answer: str = Field(description="The answer with [S1]-style citations; empty if not.")
     cited_sources: list[str] = Field(description="Every source label used, e.g. ['S1', 'S3'].")
 
@@ -110,6 +118,7 @@ class State(TypedDict, total=False):
     """The graph's state. ``messages`` persists per thread; the rest is per turn."""
 
     messages: Annotated[list[AnyMessage], add_messages]
+    kind: Kind  # "question", or the small-talk type answered with a fixed reply
     standalone_question: str
     search_queries: list[str]
     sources: list[Source]
@@ -123,6 +132,7 @@ class State(TypedDict, total=False):
 
 # Per-turn fields, cleared at the start of every turn (``messages`` is kept).
 _TURN_RESET: dict[str, Any] = {
+    "kind": "question",
     "standalone_question": "",
     "search_queries": [],
     "sources": [],
@@ -223,10 +233,20 @@ def build_graph(
         )
         queries = [q for q in result.search_queries if q.strip()][: cfg.query_expansions]
         return {
+            # Only the first rewrite may route to small talk; a retry is always a question.
+            "kind": result.kind if attempts == 0 else "question",
             "standalone_question": result.standalone_question.strip() or _last_question(state),
             "search_queries": queries,
             "attempts": attempts + 1,
         }
+
+    def after_rewrite(state: State) -> Literal["retrieve", "smalltalk"]:
+        """Send small talk to its fixed reply; everything else is searched."""
+        return "retrieve" if state.get("kind", "question") == "question" else "smalltalk"
+
+    def smalltalk(state: State) -> dict[str, Any]:
+        """Reply to a greeting, thanks or goodbye without searching the guide."""
+        return {"answer": prompts.SMALLTALK[state["kind"]], "citations": [], "declined": False}
 
     def retrieve(state: State) -> dict[str, Any]:
         """Search with the standalone question and its rephrasings, then rerank."""
@@ -295,9 +315,11 @@ def build_graph(
     graph.add_node("generate", generate)
     graph.add_node("check_citations", check_citations)
     graph.add_node("decline", decline)
+    graph.add_node("smalltalk", smalltalk)
     graph.add_node("finish", finish)
     graph.add_edge(START, "rewrite")
-    graph.add_edge("rewrite", "retrieve")
+    graph.add_conditional_edges("rewrite", after_rewrite)
+    graph.add_edge("smalltalk", "finish")
     graph.add_conditional_edges("retrieve", grade)
     graph.add_edge("generate", "check_citations")
     graph.add_conditional_edges("check_citations", after_check)
@@ -314,6 +336,7 @@ class Reply:
     citations: list[Citation]
     declined: bool
     standalone_question: str
+    kind: str = "question"  # or the small-talk type, which has no sources
 
 
 def ask(graph: CompiledStateGraph, thread_id: str, question: str) -> Reply:
@@ -336,6 +359,7 @@ def ask(graph: CompiledStateGraph, thread_id: str, question: str) -> Reply:
         citations=state["citations"],
         declined=state["declined"],
         standalone_question=state["standalone_question"],
+        kind=state.get("kind", "question"),
     )
 
 

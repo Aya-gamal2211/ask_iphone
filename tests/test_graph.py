@@ -70,8 +70,12 @@ GOOD = [("Basics > Security > Touch ID sensor", 0.99), ("Basics > Security > Pas
 WEAK = [("Weather", 0.02)]
 
 
-def rewrite(question: str = "How do I set up Touch ID?") -> Rewrite:
-    return Rewrite(standalone_question=question, search_queries=["touch id", "fingerprint", "x"])
+def rewrite(question: str = "How do I set up Touch ID?", kind: str = "question") -> Rewrite:
+    return Rewrite(
+        kind=kind,  # type: ignore[arg-type]
+        standalone_question=question,
+        search_queries=["touch id", "fingerprint", "x"],
+    )
 
 
 def answer(text: str, cited: list[str], answerable: bool = True) -> Answer:
@@ -214,3 +218,39 @@ def test_rewrite_uses_its_own_model_when_given() -> None:
     assert len(small.calls[Rewrite]) == 1 and not small.calls[Answer]
     assert len(main.calls[Answer]) == 1 and not main.calls[Rewrite]
     assert not reply.declined
+
+
+# --- Small talk -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["greeting", "thanks", "goodbye", "about"])
+def test_small_talk_gets_a_fixed_reply_without_searching(kind: str) -> None:
+    llm = FakeLLM([rewrite("hello", kind=kind)], [])
+    retriever = FakeRetriever(GOOD)
+    reply = ask(graph(llm, retriever), "t", "hello")
+    assert reply.answer == prompts.SMALLTALK[kind]
+    assert reply.kind == kind and not reply.citations and not reply.declined
+    assert not retriever.calls and not llm.calls[Answer]
+
+
+def test_question_after_small_talk_is_answered_in_the_same_thread() -> None:
+    llm = FakeLLM(
+        [rewrite("hi", kind="greeting"), rewrite()],
+        [answer("Open Settings > Touch ID [S1].", ["S1"])],
+    )
+    g = graph(llm, FakeRetriever(GOOD))
+    ask(g, "t", "hi")
+    reply = ask(g, "t", "How do I set up Touch ID?")
+    assert reply.kind == "question" and reply.citations
+    # The rewrite saw the greeting turn and its reply as history.
+    assert len(llm.calls[Rewrite][1]) == 4  # system + hi + reply + question
+
+
+def test_retry_is_never_routed_to_small_talk() -> None:
+    llm = FakeLLM(
+        [rewrite(), rewrite("thanks", kind="thanks")],
+        [answer("Use Settings [S1].", ["S1"])],
+    )
+    retriever = FakeRetriever(WEAK, GOOD)
+    reply = ask(graph(llm, retriever), "t", "How do I set up Touch ID?")
+    assert reply.kind == "question" and len(retriever.calls) == 2 and reply.citations
