@@ -27,6 +27,7 @@ Conversation memory is kept per ``thread_id`` by the checkpointer.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -43,6 +44,7 @@ from langchain_core.messages import (
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from openai import LengthFinishReasonError
 from pydantic import BaseModel, Field
 
 from ask_iphone import prompts
@@ -54,6 +56,8 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
 
     from ask_iphone.config import Settings
+
+logger = logging.getLogger(__name__)
 
 # Matches one citation group: [S1], [S1, S3] or [S1][S2] (each bracket separately).
 _CITE_GROUP = re.compile(r"\[\s*(S\d+(?:\s*,\s*S\d+)*)\s*\]")
@@ -187,18 +191,22 @@ class GraphConfig:
 # --- Graph ----------------------------------------------------------------------
 
 
-def make_chat_model(settings: Settings, model: str | None = None) -> BaseChatModel:
+def make_chat_model(
+    settings: Settings, model: str | None = None, max_tokens: int | None = None
+) -> BaseChatModel:
     """Create an OpenAI chat model, pinned to a dated snapshot, at temperature 0.
 
     ``model`` overrides ``settings.chat_model``; the rewrite step passes
-    ``settings.rewrite_model`` here.
+    ``settings.rewrite_model`` here. ``max_tokens`` overrides
+    ``settings.chat_max_tokens``; the answer model passes
+    ``settings.answer_max_tokens``.
     """
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
         model=model or settings.chat_model,
         temperature=settings.chat_temperature,
-        max_tokens=settings.chat_max_tokens,
+        max_tokens=max_tokens or settings.chat_max_tokens,
         api_key=settings.openai_api_key,
         timeout=settings.llm_timeout_seconds,
         max_retries=settings.llm_max_retries,
@@ -292,10 +300,14 @@ def build_graph(
             for s in state["sources"]
         )
         user = prompts.ANSWER_USER.format(question=state["standalone_question"], sources=blocks)
-        draft = Answer.model_validate(
-            answerer.invoke([SystemMessage(prompts.ANSWER_SYSTEM), HumanMessage(user)])
-        )
-        return {"draft": draft.model_dump()}
+        try:
+            result = answerer.invoke([SystemMessage(prompts.ANSWER_SYSTEM), HumanMessage(user)])
+        except LengthFinishReasonError:
+            # The reply hit the output cap mid-JSON and cannot be parsed:
+            # decline (no draft) rather than fail the whole turn.
+            logger.warning("Answer cut off at the output token limit; declining")
+            return {"draft": None}
+        return {"draft": Answer.model_validate(result).model_dump()}
 
     def check_citations(state: State) -> dict[str, Any]:
         """Keep valid citations only, renumber them and attach section and pages."""

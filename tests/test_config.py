@@ -56,6 +56,18 @@ def test_loads_required_values_and_defaults(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.rerank_max_tokens == 256
     assert settings.min_rerank_score == 0.5
     assert settings.embedding_batch_size == 100
+    assert settings.chat_max_tokens == 500
+    assert settings.answer_max_tokens == 1000
+
+
+def test_answer_model_gets_its_own_token_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ask_iphone.graph import make_chat_model
+
+    _set_required(monkeypatch)
+    settings = get_settings()
+    assert make_chat_model(settings).max_tokens == settings.chat_max_tokens
+    answerer = make_chat_model(settings, max_tokens=settings.answer_max_tokens)
+    assert answerer.max_tokens == settings.answer_max_tokens
 
 
 def test_missing_keys_raise_config_error_naming_them(monkeypatch: pytest.MonkeyPatch) -> None:

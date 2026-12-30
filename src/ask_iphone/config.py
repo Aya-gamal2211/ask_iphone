@@ -44,8 +44,11 @@ class Settings(BaseSettings):
     # default: in tests gpt-5.4-nano and gpt-4o-mini were no faster for this short call.
     rewrite_model: str = "gpt-4.1-mini-2025-04-14"
     chat_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    # Cap on each reply's length; keeps a long answer from pushing a turn past 15 s.
+    # Output cap for the rewrite step, whose JSON is short; keeps it fast.
     chat_max_tokens: int = Field(default=500, gt=0)
+    # Output cap for the answer step. Its JSON holds evidence, the answer and the
+    # cited labels, so a step-by-step answer needs more room than 500 tokens.
+    answer_max_tokens: int = Field(default=1000, gt=0)
     embedding_model: str = "text-embedding-3-small"
     embedding_dim: int = Field(default=1536, gt=0)
     embedding_batch_size: int = Field(default=100, gt=0)

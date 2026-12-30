@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableLambda
+from openai import LengthFinishReasonError
+from openai.types.chat import ChatCompletion
 
 from ask_iphone import prompts
 from ask_iphone.graph import (
@@ -25,16 +27,22 @@ from ask_iphone.retrieval import RetrievalResult
 
 
 class FakeLLM:
-    """Returns scripted structured outputs, one per call, and records the prompts."""
+    """Returns scripted structured outputs, one per call, and records the prompts.
 
-    def __init__(self, rewrites: list[Rewrite], answers: list[Answer]) -> None:
+    A scripted exception is raised instead of returned.
+    """
+
+    def __init__(self, rewrites: list[Rewrite], answers: list[Answer | Exception]) -> None:
         self.scripts: dict[type, list[Any]] = {Rewrite: list(rewrites), Answer: list(answers)}
         self.calls: dict[type, list[list[Any]]] = {Rewrite: [], Answer: []}
 
     def with_structured_output(self, schema: type, **kwargs: Any) -> RunnableLambda:
         def run(messages: list[Any]) -> Any:
             self.calls[schema].append(messages)
-            return self.scripts[schema].pop(0)
+            result = self.scripts[schema].pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
 
         return RunnableLambda(run)
 
@@ -210,6 +218,14 @@ def _sources(count: int) -> list[Any]:
         }
         for i in range(1, count + 1)
     ]
+
+
+def test_answer_cut_off_at_token_limit_declines_instead_of_failing() -> None:
+    cut_off = LengthFinishReasonError(completion=ChatCompletion.model_construct(usage=None))
+    llm = FakeLLM([rewrite()], [cut_off])
+    reply = ask(graph(llm, FakeRetriever(GOOD)), "t", "How do I set up Touch ID?")
+    assert reply.declined
+    assert reply.answer == prompts.DECLINE and not reply.citations
 
 
 def test_rewrite_uses_its_own_model_when_given() -> None:

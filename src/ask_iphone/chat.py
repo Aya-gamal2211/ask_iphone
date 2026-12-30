@@ -59,7 +59,7 @@ def build_chatbot(settings: Settings) -> CompiledStateGraph:
     retriever = Retriever.from_settings(settings)
     retriever.retrieve("How do I set up Touch ID?")
     return build_graph(
-        make_chat_model(settings),
+        make_chat_model(settings, max_tokens=settings.answer_max_tokens),
         retriever,
         GraphConfig.from_settings(settings),
         rewrite_llm=make_chat_model(settings, settings.rewrite_model),
