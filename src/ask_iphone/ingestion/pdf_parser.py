@@ -14,7 +14,8 @@ It then removes text that would pollute retrieval:
   there is kept as the page label used in citations;
 * figure callouts, which are set in a different, smaller font and appear twice;
 * icon and symbol glyphs that render as stray characters;
-* decorative chapter numerals;
+* decorative chapter numerals, and the vertical "Appendix" label printed
+  beside each appendix letter (the guide's only rotated text);
 * front matter and the table of contents, which would otherwise match almost
   every query.
 
@@ -34,6 +35,7 @@ import pymupdf
 
 PROFILE_SIZE_PRECISION = 1  # decimal places used to compare font sizes
 SPAN_FLAG_BOLD = 16  # PyMuPDF span flag bit for bold text
+ROTATION_TOLERANCE = 0.01  # sine of the angle below which a line counts as horizontal
 _SPACES = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT = re.compile(r"\s+([.,;:!?)\]])")
 _LEADING_BULLETS = re.compile(r"^[•●▪◦]+\s*")
@@ -127,6 +129,7 @@ class _Line:
     y0: float
     y1: float
     page_height: float
+    rotated: bool = False  # text not running left to right, e.g. a vertical side label
 
 
 def parse_pdf(path: str | Path, config: ParserConfig | None = None) -> ParsedDocument:
@@ -200,6 +203,7 @@ def _extract_lines(doc: pymupdf.Document, config: ParserConfig) -> tuple[list[_L
                         y0=y0,
                         y1=y1,
                         page_height=page.rect.height,
+                        rotated=_is_rotated(raw["dir"]),
                     )
                 )
     return lines, dropped
@@ -208,6 +212,17 @@ def _extract_lines(doc: pymupdf.Document, config: ParserConfig) -> tuple[list[_L
 def _first_visible(spans: list[dict]) -> dict:
     """Return the first span that contains visible text."""
     return next(s for s in spans if s["text"].strip())
+
+
+def _is_rotated(direction: tuple[float, float]) -> bool:
+    """True if a line does not run left to right.
+
+    PyMuPDF gives each line's writing direction as (cos, sin) of its angle;
+    normal text is (1, 0). In this guide the only rotated text is the
+    decorative vertical "Appendix" label beside each appendix letter.
+    """
+    cos, sin = direction
+    return cos <= 0 or abs(sin) > ROTATION_TOLERANCE
 
 
 def _is_symbol_font(font: str, config: ParserConfig) -> bool:
@@ -363,6 +378,8 @@ def _noise_reason(
     """Return why a line should be dropped, or None to keep it."""
     if line in running:
         return "running header/footer"
+    if line.rotated:
+        return "rotated label"
     if line.family != profile.body_family and line.size < profile.body_size:
         return "figure callout"
     if _is_chapter_marker(line, profile.body_size, config):

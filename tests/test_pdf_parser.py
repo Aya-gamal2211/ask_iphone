@@ -70,10 +70,12 @@ def _build_guide(path: Path) -> Path:
 
     p5 = doc.new_page()
     _text(p5, 90, "B", 40, BOLD)  # appendix letter, also decorative
+    # vertical side label next to the letter, as on the guide's appendix pages
+    p5.insert_text((LEFT + 40, 100), "Appendix", fontsize=10, fontname=BOLD, rotate=90)
     _text(p5, 130, "Basics", 20, BOLD)
     _text(p5, 170, "Use gestures", 14, BOLD)
     _text(p5, 200, "Tap and swipe", 12, BOLD)
-    _text(p5, 230, f"{FILLER}\n{FILLER}", 10)
+    _text(p5, 230, f"{FILLER}\nSee Appendix B for the safety information.", 10)
     _footer(p5, "Chapter 2 Basics", "3")
 
     path = path / "guide.pdf"
@@ -131,6 +133,15 @@ def test_noise_is_removed(parsed: ParsedDocument) -> None:
     assert parsed.dropped["chapter marker"] == 2
 
 
+def test_vertical_side_label_is_dropped_but_text_mentioning_it_is_kept(
+    parsed: ParsedDocument,
+) -> None:
+    texts = _texts(parsed)
+    assert "Appendix" not in texts, "vertical side label leaked"
+    assert parsed.dropped["rotated label"] == 1
+    assert any("See Appendix B for the safety information." in t for t in texts)
+
+
 def test_printed_page_number_becomes_the_label(parsed: ParsedDocument) -> None:
     block = _find(parsed, "Install the SIM card")
     assert block.page == 3  # PDF page
@@ -169,6 +180,8 @@ def test_real_guide_structure() -> None:
     assert all(b.page_label == str(b.page) for b in doc.blocks)
     texts = _texts(doc)
     assert not any(t.startswith(("Chapter ", "Appendix ")) for t in texts)
+    assert "Appendix" not in texts  # vertical label on the four appendix openers
+    assert doc.dropped["rotated label"] == 4
     assert any(t.startswith("Turn iPhone on. Press and hold") for t in texts)
     assert any(t.startswith("Cell signal You") for t in texts)  # table row kept
 
