@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
     langsmith_project: str = "ask-iphone"
+    # Only for LangSmith accounts outside the US region,
+    # e.g. https://eu.api.smith.langchain.com
+    langsmith_endpoint: str | None = None
 
     def export_tracing_env(self) -> None:
         """Expose LangSmith settings to the LangChain runtime.
@@ -109,6 +112,8 @@ class Settings(BaseSettings):
         if enabled and self.langsmith_api_key is not None:
             os.environ["LANGSMITH_API_KEY"] = self.langsmith_api_key.get_secret_value()
             os.environ["LANGSMITH_PROJECT"] = self.langsmith_project
+            if self.langsmith_endpoint:
+                os.environ["LANGSMITH_ENDPOINT"] = self.langsmith_endpoint
 
 
 @lru_cache(maxsize=1)

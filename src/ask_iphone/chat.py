@@ -21,6 +21,7 @@ from ask_iphone.graph import (
     build_graph,
     make_chat_model,
     reply_from_state,
+    turn_config,
     turn_input,
 )
 
@@ -87,7 +88,7 @@ async def stream_turn(
     graph: CompiledStateGraph, thread_id: str, question: str
 ) -> AsyncIterator[StepDone | Reply]:
     """Run one turn, yielding each shown step as it finishes, then the ``Reply``."""
-    config: Any = {"configurable": {"thread_id": thread_id}}
+    config = turn_config(thread_id)
     async for update in graph.astream(turn_input(question), config, stream_mode="updates"):
         for node, values in update.items():
             if node in STEP_LABELS:

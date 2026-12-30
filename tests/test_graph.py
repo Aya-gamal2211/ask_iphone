@@ -17,6 +17,7 @@ from ask_iphone.graph import (
     ask,
     build_graph,
     renumber_citations,
+    turn_config,
 )
 from ask_iphone.retrieval import RetrievalResult
 
@@ -255,3 +256,10 @@ def test_retry_is_never_routed_to_small_talk() -> None:
     retriever = FakeRetriever(WEAK, GOOD)
     reply = ask(graph(llm, retriever), "t", "How do I set up Touch ID?")
     assert reply.kind == "question" and len(retriever.calls) == 2 and reply.citations
+
+
+def test_turn_config_names_the_run_and_groups_it_by_thread() -> None:
+    config = turn_config("chat-1")
+    assert config["configurable"] == {"thread_id": "chat-1"}
+    assert config["run_name"] == "chat turn"
+    assert config["metadata"] == {"thread_id": "chat-1"}

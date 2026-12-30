@@ -17,6 +17,7 @@ OPTIONAL_TOUCHED = (
     "LANGSMITH_TRACING",
     "LANGSMITH_API_KEY",
     "LANGSMITH_PROJECT",
+    "LANGSMITH_ENDPOINT",
     "CHUNK_MAX_TOKENS",
     "QDRANT_COLLECTION",
 )
@@ -93,3 +94,21 @@ def test_tracing_only_enabled_with_a_key(
         monkeypatch.setenv("LANGSMITH_API_KEY", key)
     Settings().export_tracing_env()  # type: ignore[call-arg]
     assert os.environ["LANGSMITH_TRACING"] == expected
+
+
+def test_tracing_exports_project_and_endpoint_only_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_required(monkeypatch)
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://eu.api.smith.langchain.com")
+    Settings().export_tracing_env()  # type: ignore[call-arg]
+    assert "LANGSMITH_API_KEY" not in os.environ and "LANGSMITH_ENDPOINT" in os.environ
+    monkeypatch.delenv("LANGSMITH_ENDPOINT")  # only the user's own value was there
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls-test")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "demo")
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://eu.api.smith.langchain.com")
+    Settings().export_tracing_env()  # type: ignore[call-arg]
+    assert os.environ["LANGSMITH_PROJECT"] == "demo"
+    assert os.environ["LANGSMITH_ENDPOINT"] == "https://eu.api.smith.langchain.com"

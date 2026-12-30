@@ -224,10 +224,15 @@ def build_graph(
         The compiled graph. Invoke it with ``ask``.
     """
     cfg = config or GraphConfig()
-    rewriter = (rewrite_llm or llm).with_structured_output(
-        Rewrite, method="json_schema", strict=True
+    # run_name labels the model calls in LangSmith traces.
+    rewriter = (
+        (rewrite_llm or llm)
+        .with_structured_output(Rewrite, method="json_schema", strict=True)
+        .with_config(run_name="rewrite model")
     )
-    answerer = llm.with_structured_output(Answer, method="json_schema", strict=True)
+    answerer = llm.with_structured_output(Answer, method="json_schema", strict=True).with_config(
+        run_name="answer model"
+    )
 
     def rewrite(state: State) -> dict[str, Any]:
         """Make the standalone question and search queries from the conversation."""
@@ -358,8 +363,21 @@ def ask(graph: CompiledStateGraph, thread_id: str, question: str) -> Reply:
     Returns:
         The reply text, its citations and whether it declined.
     """
-    state = graph.invoke(turn_input(question), config={"configurable": {"thread_id": thread_id}})
+    state = graph.invoke(turn_input(question), config=turn_config(thread_id))
     return reply_from_state(state)
+
+
+def turn_config(thread_id: str) -> Any:
+    """The run config for one turn: the conversation to continue, and trace labels.
+
+    In LangSmith, each turn is a run named "chat turn"; the ``thread_id``
+    metadata groups the turns of one conversation in the Threads view.
+    """
+    return {
+        "configurable": {"thread_id": thread_id},
+        "run_name": "chat turn",
+        "metadata": {"thread_id": thread_id},
+    }
 
 
 def turn_input(question: str) -> dict[str, Any]:

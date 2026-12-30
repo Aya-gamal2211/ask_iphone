@@ -17,6 +17,10 @@ Several search queries (the question and its rephrasings, from the graph's
 rewrite step) are embedded in one request, searched separately and merged.
 If reranking is turned off or fails, the best candidates by vector score are
 returned instead, flagged so the graph knows which scores it is reading.
+
+With LangSmith tracing on, ``search`` and ``rerank`` appear as their own runs
+under the graph's ``retrieve`` step, with the candidates and their scores;
+with tracing off, ``@traceable`` does nothing.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from langchain_core.documents import Document
+from langsmith import traceable
 
 if TYPE_CHECKING:
     from ask_iphone.config import Settings
@@ -186,6 +191,7 @@ class Retriever:
         seconds["rerank"] = time.perf_counter() - start
         return RetrievalResult(candidates, top, reranked, seconds)
 
+    @traceable(run_type="retriever", name="vector search")
     def search(self, queries: Sequence[str]) -> list[Document]:
         """Find the nearest chunks for each query and merge them.
 
@@ -218,6 +224,7 @@ class Retriever:
                     best[chunk_id] = _with_metadata(doc, chunk_id, {VECTOR_SCORE: score})
         return sorted(best.values(), key=lambda d: d.metadata[VECTOR_SCORE], reverse=True)
 
+    @traceable(run_type="chain", name="rerank")
     def rerank(self, question: str, candidates: list[Document]) -> tuple[list[Document], bool]:
         """Keep the ``top_n`` candidates that best answer the question.
 
