@@ -20,9 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))  # run from a checkout without installing the package
 
+from ask_iphone.chat import build_chatbot  # noqa: E402
 from ask_iphone.config import ConfigError, get_settings  # noqa: E402
-from ask_iphone.graph import GraphConfig, Reply, ask, build_graph, make_chat_model  # noqa: E402
-from ask_iphone.retrieval import Retriever  # noqa: E402
+from ask_iphone.graph import Reply, ask  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
@@ -45,12 +45,7 @@ def main(argv: list[str]) -> int:
     settings.export_tracing_env()
 
     start = time.perf_counter()
-    graph = build_graph(
-        make_chat_model(settings),
-        Retriever.from_settings(settings),
-        GraphConfig.from_settings(settings),
-        rewrite_llm=make_chat_model(settings, settings.rewrite_model),
-    )
+    graph = build_chatbot(settings)
     print(f"Ready in {time.perf_counter() - start:.1f}s\n")
 
     thread_id = str(uuid.uuid4())

@@ -79,7 +79,8 @@ def rewrite(question: str = "How do I set up Touch ID?", kind: str = "question")
 
 
 def answer(text: str, cited: list[str], answerable: bool = True) -> Answer:
-    return Answer(answerable=answerable, answer=text, cited_sources=cited)
+    evidence = "[S1] quoted text" if answerable else ""
+    return Answer(evidence=evidence, answerable=answerable, answer=text, cited_sources=cited)
 
 
 def graph(llm: FakeLLM, retriever: FakeRetriever, **config: Any) -> Any:

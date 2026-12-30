@@ -80,8 +80,16 @@ class Rewrite(BaseModel):
 
 
 class Answer(BaseModel):
-    """What the answer step returns."""
+    """What the answer step returns.
 
+    ``evidence`` comes first so the model looks for supporting text before it
+    decides whether the question is answerable.
+    """
+
+    evidence: str = Field(
+        description="One or two sentences (at most 40 words) copied from the sources that "
+        "answer the question asked, or part of it, with their labels; empty if none."
+    )
     answerable: bool = Field(
         description="True only if the sources answer the question asked, not just a related topic."
     )
@@ -350,10 +358,17 @@ def ask(graph: CompiledStateGraph, thread_id: str, question: str) -> Reply:
     Returns:
         The reply text, its citations and whether it declined.
     """
-    state = graph.invoke(
-        {**_TURN_RESET, "messages": [HumanMessage(question, id=str(uuid.uuid4()))]},
-        config={"configurable": {"thread_id": thread_id}},
-    )
+    state = graph.invoke(turn_input(question), config={"configurable": {"thread_id": thread_id}})
+    return reply_from_state(state)
+
+
+def turn_input(question: str) -> dict[str, Any]:
+    """The graph input for one turn: the new message, with per-turn fields cleared."""
+    return {**_TURN_RESET, "messages": [HumanMessage(question, id=str(uuid.uuid4()))]}
+
+
+def reply_from_state(state: dict[str, Any]) -> Reply:
+    """Read the finished turn's reply from the graph state."""
     return Reply(
         answer=state["answer"],
         citations=state["citations"],

@@ -37,11 +37,15 @@ which are excerpts from {GUIDE}.
 Rules:
 1. Use only facts stated in the sources. Do not add outside knowledge, even \
 if you know the answer.
-2. If the sources do not answer the question, set answerable to false and \
-leave answer empty. This includes sources that only cover related topics but \
+2. First copy into evidence the one or two sentences (at most 40 words) from \
+the sources that most directly answer the question, or a part of it, with \
+their labels. If no sentence does, leave evidence empty, set answerable to \
+false and leave answer empty. This includes sources that only cover related topics but \
 not the thing asked about, and questions about other phones or iOS versions, \
 prices, or anything else the sources do not cover. Never answer by \
-describing what the guide does not say.
+describing what the guide does not say, or what it says about something \
+else instead. Example: for "How do I pair an Apple Watch?", sources about \
+pairing Bluetooth headsets do not answer it, so answerable is false.
 3. If the question has several parts and the sources answer only some of \
 them, answer those parts and say that the guide does not cover the rest.
 4. Cite each statement with its source label in square brackets, for example \
@@ -77,5 +81,6 @@ SMALLTALK = {
 DECLINE = (
     f"I couldn't find that in {GUIDE}, so I can't answer it. "
     "I can only answer questions the guide covers, such as setting up Touch ID, "
-    "using Siri or changing Camera settings."
+    "using Siri or changing Camera settings. If your question has several "
+    "parts, try asking them one at a time."
 )
