@@ -1,0 +1,23 @@
+# Keep secrets and local-only files out of the build context, so they can
+# never end up in an image layer. Keys are passed at runtime with --env-file.
+.env
+.env.*
+!.env.example
+
+.git/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.files/
+
+# Not needed at runtime: the collection is already populated in Qdrant
+data/
+scripts/
+tests/
+eval/
+
+# Reranker model files: downloaded locally, and by the Docker build
+models/

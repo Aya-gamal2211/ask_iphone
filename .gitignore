@@ -1,0 +1,36 @@
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+
+# --- Source document: kept out of the public repo (see README) ---
+data/*
+!data/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Chainlit runtime files ---
+.chainlit/translations/
+.files/
+
+# --- Evaluation outputs ---
+eval/results/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Reranker model files: downloaded locally, and by the Docker build
+models/
