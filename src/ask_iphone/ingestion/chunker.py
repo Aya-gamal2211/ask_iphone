@@ -8,16 +8,19 @@ Strategy: structure-aware chunking, chosen from the measured shape of the guide
 2. **Merge short intros.** A one-line section intro ("The onscreen keyboard lets
    you enter text when needed.") is moved into the section's first subsection
    instead of becoming a near-empty chunk.
-3. **Split only long sections, into balanced pieces.** About 95% of sections fit
-   in one chunk. A longer one is cut between paragraphs (each paragraph is a
-   self-contained instruction in this guide) into pieces of similar size, so
-   there is no tiny leftover piece.
-4. **Overlap only inside a split section.** Each later piece repeats the last
-   sentences of the previous one, so a step is never separated from the
-   sentence that introduces it. Separate sections get no overlap: the heading
-   already separates the topics.
+3. **Split only long sections, with LangChain's RecursiveCharacterTextSplitter.**
+   About 95% of sections fit in one chunk and are not split. A longer one is
+   cut between paragraphs first, then between lines, sentences and words,
+   with the sizes measured in tokens.
+4. **Overlap only inside a split section.** The splitter repeats up to
+   ``overlap_tokens`` of the previous piece at the start of the next one.
+   Separate sections get no overlap: the heading already separates the topics.
 5. **Prepend the breadcrumb** ("Basics > Type text > Enter text") to the text
-   that is embedded, so short chunks still say what they are about.
+   that is embedded, so short chunks still say what they are about. The
+   breadcrumb counts toward the size limit.
+6. **Record each piece's pages.** The splitter returns plain strings, so each
+   piece is found again in the section text and its first and last characters
+   are mapped to the pages of the paragraphs they fall in.
 
 Every chunk records its page range and heading path, which the chatbot prints as
 the citation.
@@ -25,12 +28,14 @@ the citation.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
-import math
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
+
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from ask_iphone.ingestion.pdf_parser import Block, BlockKind
 
@@ -40,7 +45,8 @@ EMBEDDING_ENCODING = "cl100k_base"  # tokenizer used by OpenAI text-embedding-3 
 BREADCRUMB_SEPARATOR = " > "
 PARAGRAPH_SEPARATOR = "\n\n"
 CHUNK_ID_LENGTH = 16  # hex characters of the SHA-256 digest
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+(?=[\"“(•A-Z0-9])")
+# Tried in order: paragraph, line, sentence, word, character.
+SPLIT_SEPARATORS = ["\n\n", "\n", ". ", " ", ""]
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,28 @@ class Chunk:
             "token_count": self.token_count,
         }
 
+    def to_document(self, **extra_metadata: str) -> Document:
+        """Return the chunk as a LangChain ``Document``.
+
+        ``page_content`` is ``text`` (breadcrumb + passage), the string that is
+        embedded; the ID is the chunk's stable ID; the metadata is the citation
+        data plus ``extra_metadata`` (for example the embedding model's name).
+        The vector store copies ``page_content`` into the ``text`` metadata
+        field itself, so it is not repeated here.
+
+        Args:
+            **extra_metadata: Fields added to the metadata.
+
+        Returns:
+            A document ready for ``PineconeVectorStore.add_documents``.
+        """
+        metadata = {k: v for k, v in self.metadata().items() if k != "text"}
+        return Document(
+            id=self.chunk_id,
+            page_content=self.text,
+            metadata={**metadata, **extra_metadata},
+        )
+
 
 @dataclass
 class _Section:
@@ -123,13 +151,22 @@ class _Section:
 
 
 @dataclass(frozen=True)
-class _Unit:
-    """A paragraph or sentence: the smallest piece the splitter moves around."""
+class _SectionText:
+    """A section's paragraphs joined into one string, with a page map.
+
+    ``starts[i]`` is the character position where paragraph ``i`` begins in
+    ``text``; ``pages[i]`` and ``labels[i]`` are that paragraph's page.
+    """
 
     text: str
-    page: int
-    page_label: str
-    tokens: int
+    starts: list[int]
+    pages: list[int]
+    labels: list[str]
+
+    def page_at(self, position: int) -> tuple[int, str]:
+        """Return the page (number and printed label) of a character position."""
+        paragraph = bisect.bisect_right(self.starts, position) - 1
+        return self.pages[paragraph], self.labels[paragraph]
 
 
 def tiktoken_counter(encoding: str = EMBEDDING_ENCODING) -> TokenCounter:
@@ -171,8 +208,9 @@ def chunk_document(
     """Chunk a parsed document: the module's entry point.
 
     Runs the steps in order: group paragraphs under their headings, merge
-    short intros, then split each section into chunks (balanced pieces,
-    overlap, breadcrumb).
+    short intros, then turn each section into chunks (long sections split
+    with ``RecursiveCharacterTextSplitter``, pages mapped per piece,
+    breadcrumb prepended).
 
     Args:
         blocks: The parser's blocks, in reading order.
@@ -275,7 +313,7 @@ def _merge_short_intros(
     return merged
 
 
-# --- 3-5. Split long sections, add overlap, build chunks -------------------
+# --- 3-6. Split long sections, add pages, build chunks ---------------------
 
 
 def _chunk_section(
@@ -285,12 +323,12 @@ def _chunk_section(
 
     1. Work out the budget: ``max_tokens`` minus the breadcrumb's tokens,
        because the breadcrumb is part of every chunk.
-    2. Break the section into units (paragraphs, or sentences when a
-       paragraph alone is too long).
-    3. Pack the units into balanced pieces. A section that fits stays one piece.
-    4. Start every piece after the first with the last sentences of the
-       previous one (the overlap), shortened if it would push the piece over
-       the budget.
+    2. Join the section's paragraphs, remembering where each one starts and
+       which page it is on.
+    3. Keep the text whole if it fits the budget; otherwise split it with
+       ``RecursiveCharacterTextSplitter``.
+    4. Find each piece in the section text and map its first and last
+       characters to pages.
     5. Build a ``Chunk`` from each piece.
 
     Args:
@@ -304,194 +342,111 @@ def _chunk_section(
     """
     header = section.path + PARAGRAPH_SEPARATOR
     budget = config.max_tokens - count_tokens(header)
-    units = _units(section.paragraphs, budget, count_tokens)
-    pieces = _balanced_pieces(units, budget, config.overlap_tokens)
-    with_overlap = [pieces[0]]
-    for previous, piece in zip(pieces, pieces[1:], strict=False):
-        room = budget - sum(unit.tokens for unit in piece)  # never push a piece over the limit
-        limit = min(config.overlap_tokens, room)
-        with_overlap.append(_overlap(previous, limit, count_tokens) + piece)
+    joined = _section_text(section.paragraphs)
+    if count_tokens(joined.text) <= budget:
+        pieces = [joined.text]
+    else:
+        pieces = _splitter(budget, config.overlap_tokens, count_tokens).split_text(joined.text)
+    positions = _locate(joined.text, pieces)
     return [
-        _make_chunk(section, piece, index, len(with_overlap), source, header, count_tokens)
-        for index, piece in enumerate(with_overlap)
+        _make_chunk(section, piece, start, joined, index, len(pieces), source, header, count_tokens)
+        for index, (piece, start) in enumerate(zip(pieces, positions, strict=True))
     ]
 
 
-def _units(paragraphs: list[Block], budget: int, count_tokens: TokenCounter) -> list[_Unit]:
-    """Break a section into units: the smallest pieces the splitter may move.
-
-    A unit is normally a whole paragraph, because each paragraph in the guide
-    is one self-contained instruction and splitting only between paragraphs
-    keeps instructions whole. Only a paragraph longer than the budget is
-    broken into sentences (and a sentence still too long, into words).
+def _section_text(paragraphs: list[Block]) -> _SectionText:
+    """Join paragraphs with blank lines, recording where each one starts.
 
     Args:
-        paragraphs: The section's paragraph blocks.
-        budget: Tokens available for text in one chunk.
-        count_tokens: Token counter.
+        paragraphs: The section's paragraph blocks, in reading order.
 
     Returns:
-        Units in reading order, each no larger than ``budget`` and carrying
-        the page it came from.
+        The joined text and, for each paragraph, its start position and page.
     """
-    units: list[_Unit] = []
+    starts: list[int] = []
+    position = 0
     for paragraph in paragraphs:
-        tokens = _unit_tokens(paragraph.text, count_tokens)
-        if tokens <= budget:
-            units.append(_Unit(paragraph.text, paragraph.page, paragraph.page_label, tokens))
-            continue
-        for sentence in _sentences(paragraph.text):
-            units.extend(
-                _Unit(part, paragraph.page, paragraph.page_label, _unit_tokens(part, count_tokens))
-                for part in _fit(sentence, budget, count_tokens)
-            )
-    return units
+        starts.append(position)
+        position += len(paragraph.text) + len(PARAGRAPH_SEPARATOR)
+    return _SectionText(
+        text=_join(p.text for p in paragraphs),
+        starts=starts,
+        pages=[p.page for p in paragraphs],
+        labels=[p.page_label for p in paragraphs],
+    )
 
 
-def _unit_tokens(text: str, count_tokens: TokenCounter) -> int:
-    """Count a unit's tokens, including the paragraph break that follows it.
+def _splitter(
+    budget: int, overlap: int, count_tokens: TokenCounter
+) -> RecursiveCharacterTextSplitter:
+    """Configure LangChain's splitter for one section.
 
-    Units are later joined with a blank line, and those newline characters
-    are tokens too. Counting them here keeps the sum of the units close to the size of
-    the joined chunk, so pieces planned under the budget stay under it.
-    """
-    return count_tokens(text + PARAGRAPH_SEPARATOR)
-
-
-def _fit(sentence: str, budget: int, count_tokens: TokenCounter) -> list[str]:
-    """Return the sentence whole, or cut it by words if even it is too long.
-
-    The last-resort fallback, so that no input can produce an over-size
-    chunk. It never triggers on the iPhone guide.
+    - Sizes are measured with ``count_tokens`` (the embedding model's
+      tokenizer in production), so ``budget`` and ``overlap`` are in tokens.
+    - Separators are tried in order: paragraph, line, sentence, word,
+      character. A piece is cut at the coarsest one that makes it fit, so
+      paragraphs stay whole whenever possible.
+    - ``keep_separator="end"`` keeps a sentence's full stop with that
+      sentence instead of moving it to the start of the next piece.
+    - The overlap is capped at half the budget, which the splitter requires
+      even when a very long breadcrumb leaves a small budget.
 
     Args:
-        sentence: One sentence.
-        budget: Tokens available for text in one chunk.
+        budget: Largest piece size, in tokens, once the breadcrumb is counted.
+        overlap: Tokens of the previous piece to repeat at the start of the next.
         count_tokens: Token counter.
 
     Returns:
-        ``[sentence]``, or consecutive word runs that each fit the budget.
+        A splitter for this section's budget.
     """
-    if _unit_tokens(sentence, count_tokens) <= budget:
-        return [sentence]
-    parts: list[str] = []
-    words: list[str] = []
-    for word in sentence.split():
-        if words and _unit_tokens(" ".join([*words, word]), count_tokens) > budget:
-            parts.append(" ".join(words))
-            words = []
-        words.append(word)
-    if words:
-        parts.append(" ".join(words))
-    return parts
+    return RecursiveCharacterTextSplitter(
+        chunk_size=budget,
+        chunk_overlap=min(overlap, budget // 2),
+        length_function=count_tokens,
+        separators=SPLIT_SEPARATORS,
+        keep_separator="end",
+    )
 
 
-def _balanced_pieces(units: list[_Unit], budget: int, overlap: int) -> list[list[_Unit]]:
-    """Split units into the fewest pieces, making the largest piece as small as possible.
+def _locate(text: str, pieces: list[str]) -> list[int]:
+    """Find where each piece starts in the section text.
 
-    The number of pieces is the minimum that fits, leaving room for the overlap
-    that later pieces carry. A binary search then finds the smallest size cap
-    that still packs the units into that many pieces, so the pieces come out
-    roughly equal instead of full pieces followed by a small leftover.
+    The splitter returns plain strings in reading order, each starting after
+    the previous one starts (an overlap starts inside the previous piece, but
+    still later than it). So each piece is searched for from just after the
+    previous piece's start.
 
-    Example: the safety section packed greedily gives 342 / 487 / 447 / 108
-    tokens; balanced, it gives 353 / 456 / 430 / 403.
+    LangChain's own ``add_start_index`` option is not used: it subtracts the
+    overlap, a number of tokens here, from a character position, so with a
+    token-based length function its search can start too late and return -1.
 
     Args:
-        units: The section's units, in reading order.
-        budget: Tokens available for text in one chunk.
-        overlap: Tokens reserved in each later piece for the overlap.
+        text: The section's joined text.
+        pieces: The splitter's output for that text.
 
     Returns:
-        The pieces, each a list of consecutive units. A section that fits in
-        the budget is returned as a single piece.
+        The start position of each piece.
+
+    Raises:
+        ValueError: if a piece cannot be found, which would mean the splitter
+            changed the text; pages could not be assigned reliably.
     """
-    total = sum(unit.tokens for unit in units)
-    if total <= budget:
-        return [units]
-    capacity = budget - overlap
-    largest = max(unit.tokens for unit in units)
-    count = math.ceil(total / capacity)
-    while len(_pack(units, max(capacity, largest))) > count:
-        count += 1  # paragraph boundaries can force one more piece
-    low, high = largest, max(capacity, largest)
-    while low < high:
-        cap = (low + high) // 2
-        if len(_pack(units, cap)) <= count:
-            high = cap
-        else:
-            low = cap + 1
-    return _pack(units, low)
-
-
-def _pack(units: list[_Unit], cap: int) -> list[list[_Unit]]:
-    """Fill pieces in order, starting a new one when the next unit would exceed ``cap``.
-
-    A simple greedy packer. ``_balanced_pieces`` calls it repeatedly with
-    different caps to find the smallest cap that gives the wanted number of
-    pieces.
-
-    Args:
-        units: Units in reading order.
-        cap: Largest size, in tokens, a piece may reach.
-
-    Returns:
-        The pieces, each a list of consecutive units.
-    """
-    pieces: list[list[_Unit]] = [[]]
-    size = 0
-    for unit in units:
-        if pieces[-1] and size + unit.tokens > cap:
-            pieces.append([])
-            size = 0
-        pieces[-1].append(unit)
-        size += unit.tokens
-    return pieces
-
-
-def _overlap(previous: list[_Unit], limit: int, count_tokens: TokenCounter) -> list[_Unit]:
-    """The last whole sentences of the previous piece, up to ``limit`` tokens.
-
-    The overlap is repeated at the start of the next piece, so a step is never
-    separated from the sentence that introduces it. Rules:
-
-    - only whole sentences, never half of one;
-    - taken backwards from the very end, with no gaps: once it stops inside a
-      paragraph it does not skip back to an earlier one;
-    - sentences from the same paragraph stay together as one paragraph;
-    - each sentence keeps its original page, so citations stay correct.
-
-    Args:
-        previous: The units of the previous piece.
-        limit: Most tokens the overlap may use.
-        count_tokens: Token counter.
-
-    Returns:
-        Units to put at the start of the next piece; empty if even the last
-        sentence is longer than ``limit``.
-    """
-    tail: list[_Unit] = []
-    used = 0
-    for unit in reversed(previous):
-        kept: list[str] = []
-        for sentence in reversed(_sentences(unit.text)):
-            tokens = _unit_tokens(" ".join([sentence, *kept]), count_tokens)
-            if used + tokens > limit:
-                break
-            kept.insert(0, sentence)
-        if not kept:
-            break
-        text = " ".join(kept)
-        tail.insert(0, _Unit(text, unit.page, unit.page_label, _unit_tokens(text, count_tokens)))
-        used += tail[0].tokens
-        if len(kept) < len(_sentences(unit.text)):
-            break  # stopped inside this paragraph: do not skip back past it
-    return tail
+    positions: list[int] = []
+    search_from = 0
+    for piece in pieces:
+        position = text.find(piece, search_from)
+        if position < 0:
+            raise ValueError(f"split piece not found in its section: {piece[:60]!r}")
+        positions.append(position)
+        search_from = position + 1
+    return positions
 
 
 def _make_chunk(
     section: _Section,
-    units: list[_Unit],
+    piece: str,
+    start: int,
+    joined: _SectionText,
     index: int,
     total: int,
     source: str,
@@ -500,15 +455,17 @@ def _make_chunk(
 ) -> Chunk:
     """Build the final ``Chunk`` from one piece of a section.
 
-    The units' texts are joined into ``body``, and the breadcrumb is put in
-    front to make ``text``, the string that is embedded. The page range runs
-    from the lowest to the highest page among the units, so a chunk crossing a
-    page break is cited as, for example, pp. 151–152. ``token_count`` is
-    measured on the final text rather than added up from the units.
+    The breadcrumb is put in front of the piece to make ``text``, the string
+    that is embedded. The page range comes from the pages of the piece's
+    first and last characters, so a piece crossing a page break is cited as,
+    for example, pp. 151–152, and an overlap repeated from the previous page
+    counts that page too. ``token_count`` is measured on the final text.
 
     Args:
         section: The section the piece belongs to.
-        units: The piece's units, overlap included.
+        piece: The piece's text.
+        start: Where the piece starts in the section text.
+        joined: The section text with its page map.
         index: 0-based position of the piece within the section.
         total: Number of pieces in the section.
         source: File name stored with the chunk.
@@ -518,23 +475,22 @@ def _make_chunk(
     Returns:
         The finished chunk.
     """
-    body = _join(unit.text for unit in units)
-    text = header + body
-    first = min(units, key=lambda unit: unit.page)
-    last = max(units, key=lambda unit: unit.page)
+    page_start, label_start = joined.page_at(start)
+    page_end, label_end = joined.page_at(start + len(piece) - 1)
+    text = header + piece
     return Chunk(
         chunk_id=_chunk_id(source, section, index),
         source=source,
         text=text,
-        body=body,
+        body=piece,
         chapter=section.chapter,
         section=section.section,
         subsection=section.subsection,
         section_path=section.path,
-        page_start=first.page,
-        page_end=last.page,
-        page_label_start=first.page_label,
-        page_label_end=last.page_label,
+        page_start=page_start,
+        page_end=page_end,
+        page_label_start=label_start,
+        page_label_end=label_end,
         chunk_index=index,
         chunks_in_section=total,
         token_count=count_tokens(text),
@@ -552,17 +508,6 @@ def _chunk_id(source: str, section: _Section, index: int) -> str:
     """
     key = f"{source}|{section.ordinal}|{section.path}|{index}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:CHUNK_ID_LENGTH]
-
-
-def _sentences(text: str) -> list[str]:
-    """Split text into sentences.
-
-    A sentence ends at ".", "!", "?" or "…" followed by whitespace and a
-    capital letter, digit, quote, bracket or bullet. This suits the guide's
-    plain style; an abbreviation such as "e.g. Apple" would be split wrongly,
-    which only affects overlap and over-long paragraphs.
-    """
-    return [part for part in _SENTENCE_END.split(text) if part]
 
 
 def _join(texts: Iterable[str]) -> str:

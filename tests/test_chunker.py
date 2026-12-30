@@ -1,4 +1,4 @@
-"""Tests for structure-aware chunking.
+"""Tests for structure-aware chunking (long sections split by LangChain's splitter).
 
 Tokens are counted as words here, so expected sizes are easy to read; the real
 ingestion uses the embedding model's tokenizer.
@@ -127,13 +127,11 @@ def test_section_under_limit_is_not_split() -> None:
     assert chunks[0].chunks_in_section == 1
 
 
-def test_long_section_splits_into_balanced_pieces_under_the_limit() -> None:
+def test_long_section_splits_into_pieces_under_the_limit() -> None:
     paragraphs = [para(sentence(f"p{i}", length=10)) for i in range(12)]  # 120 words
     chunks = chunk([chapter("C"), *paragraphs])
     assert len(chunks) > 1
-    assert all(c.token_count <= CONFIG.max_tokens for c in chunks)
-    sizes = [c.token_count for c in chunks]
-    assert max(sizes) - min(sizes) <= 20, f"unbalanced pieces: {sizes}"
+    assert all(c.token_count <= CONFIG.max_tokens for c in chunks)  # breadcrumb included
     assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
     assert {c.chunks_in_section for c in chunks} == {len(chunks)}
 
@@ -181,6 +179,35 @@ def test_chunk_crossing_a_page_break_records_the_range() -> None:
     assert (chunks[0].page_label_start, chunks[0].page_label_end) == ("4", "5")
 
 
+def test_split_pieces_get_the_pages_of_their_own_paragraphs() -> None:
+    texts = [sentence(f"p{i}", length=10) for i in range(12)]
+    page_of = {text: 4 if i < 6 else 5 for i, text in enumerate(texts)}
+    chunks = chunk([chapter("C", page=4), *(para(t, page=page_of[t]) for t in texts)])
+    assert len(chunks) > 1
+    for c in chunks:
+        pages = [page_of[p] for p in c.body.split("\n\n")]
+        assert (c.page_start, c.page_end) == (min(pages), max(pages)), c.body
+    assert chunks[0].page_start == 4
+    assert chunks[-1].page_end == 5
+
+
+def test_piece_that_repeats_text_from_an_earlier_page_starts_on_that_page() -> None:
+    texts = [sentence(f"p{i}", length=5) for i in range(30)]  # short: overlap repeats them
+    page_of = {text: 1 + i // 10 for i, text in enumerate(texts)}
+    chunks = chunk([chapter("C"), *(para(t, page=page_of[t]) for t in texts)])
+    for c in chunks[1:]:
+        first_paragraph = c.body.split("\n\n")[0]
+        assert c.page_start == page_of[first_paragraph]
+
+
+def test_piece_not_found_in_its_section_is_an_error() -> None:
+    from ask_iphone.ingestion.chunker import _locate
+
+    assert _locate("one two three two", ["one two", "two three", "two"]) == [0, 4, 14]
+    with pytest.raises(ValueError, match="not found"):
+        _locate("one two", ["three"])
+
+
 def test_ids_are_unique_and_stable() -> None:
     blocks = [chapter("C"), section("Settings"), para("One."), section("Settings"), para("Two.")]
     first, second = chunk(blocks), chunk(blocks)
@@ -192,6 +219,16 @@ def test_metadata_has_no_null_values() -> None:
     metadata = chunk([chapter("C"), para("Text.")])[0].metadata()
     assert metadata["subsection"] == ""
     assert all(value is not None for value in metadata.values())
+
+
+def test_to_document_carries_id_text_and_citation_metadata() -> None:
+    c = chunk([chapter("C", page=3), para("Text.", page=3)])[0]
+    document = c.to_document(embedding_model="m")
+    assert document.id == c.chunk_id
+    assert document.page_content == c.text
+    assert document.metadata["page_start"] == 3
+    assert document.metadata["embedding_model"] == "m"
+    assert "text" not in document.metadata  # the vector store adds it from page_content
 
 
 def test_overlap_must_be_less_than_half_the_limit() -> None:
